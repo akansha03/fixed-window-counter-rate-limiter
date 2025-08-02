@@ -1,14 +1,180 @@
+# Fixed Window Counter Rate Limiter - Design Document
 
-This is the high level design document for fixed window counter rate limiter algorithm
+## 🎯 High-Level Design
 
-- Idea is to assign a fixed counter within a timestamp
-    - For Example only 10 requests per minute can access the resource
-    - If the 11th request within a minute then u should be able to get a msg like too many requests
+### Problem Statement
+Implement a rate limiting mechanism that restricts users to a maximum number of API requests within a fixed time window (e.g., 10 requests per minute). When the limit is exceeded, the system should return a "Too Many Requests" response.
 
-- Coding part basic level: let's say that we store the timestamps in a data structure and sort them
-- the smallest one will be the start time and calculate the ST + 1 min as the end time
-- this solution will not work in large scenarios where APIs are always hitting and it's difficult to get the
-start and the end time
+### Core Concept
+The Fixed Window Counter algorithm divides time into fixed, non-overlapping windows. Each window has a maximum request limit. When a request arrives:
+- If within the current window and under the limit → **ALLOW**
+- If within the current window but at/over the limit → **REJECT**
+- If a new window has started → **RESET counter and ALLOW**
+
+### Design Goals
+1. **Simplicity**: Easy to understand and implement
+2. **Thread Safety**: Handle concurrent requests safely
+3. **Scalability**: Support multiple users and endpoints
+4. **Configurability**: Customizable limits per endpoint
+5. **Performance**: Fast request processing with minimal overhead
+
+## 🏗️ Low-Level Design
+
+### System Architecture
+
+```
+┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
+│   API Request   │───▶│  Rate Limiter    │───▶│  Response       │
+│   (User + EP)   │    │  (Fixed Window)  │    │  (Allow/Deny)   │
+└─────────────────┘    └──────────────────┘    └─────────────────┘
+                              │
+                              ▼
+                       ┌──────────────────┐
+                       │  In-Memory Store │
+                       │  (ConcurrentMap) │
+                       └──────────────────┘
+```
+
+### Data Structures
+
+#### 1. RequestWindow
+```java
+class RequestWindow {
+    long windowStartTime;  // Start timestamp of current window
+    long requestCount;     // Number of requests in current window
+}
+```
+
+#### 2. RateLimitConfig
+```java
+class RateLimitConfig {
+    long MAX_COUNTER;      // Maximum requests allowed
+    Duration windowTime;    // Window duration (e.g., 1 minute)
+}
+```
+
+#### 3. Storage Strategy
+```java
+// Key: "userId:endpoint"
+// Value: RequestWindow object
+ConcurrentHashMap<String, RequestWindow> rateLimiters;
+
+// Key: "endpoint" 
+// Value: RateLimitConfig object
+ConcurrentHashMap<String, RateLimitConfig> rateLimitConfigMap;
+```
+
+### Algorithm Flow
+
+#### Request Processing Logic
+```
+1. Generate key: userId + ":" + endpoint
+2. Get current timestamp
+3. Retrieve existing window or create new one
+4. Check if current time is within window:
+   ├─ YES: Check if under limit
+   │   ├─ YES: Increment counter → ALLOW
+   │   └─ NO: REJECT
+   └─ NO: Reset window → ALLOW
+```
+
+#### Detailed Steps
+1. **Key Generation**: `userId:endpoint` creates unique identifier
+2. **Window Retrieval**: Get existing window or create new one
+3. **Time Check**: `currentTime - windowStartTime < windowDuration`
+4. **Limit Check**: `requestCount < MAX_COUNTER`
+5. **Action**: Increment counter or reject request
+
+### Thread Safety Implementation
+
+#### ConcurrentHashMap Benefits
+- **Atomic Operations**: Thread-safe get/put operations
+- **No External Locking**: Built-in synchronization
+- **High Performance**: Minimal contention overhead
+- **Memory Consistency**: Guaranteed visibility across threads
+
+#### Key Operations
+```java
+// Thread-safe retrieval with default
+RequestWindow window = rateLimiters.getOrDefault(key, newWindow);
+
+// Thread-safe update
+rateLimiters.put(key, updatedWindow);
+```
+
+### Configuration Management
+
+#### Default Configuration
+- **Default Limit**: 1000 requests per minute
+- **Configurable**: Per-endpoint customization
+- **Runtime Updates**: Dynamic limit changes
+
+#### Configuration Example
+```java
+// 100 requests per minute for /api/users
+RateLimitConfig userConfig = new RateLimitConfig(100L, Duration.ofMinutes(1));
+
+// 50 requests per hour for /api/admin
+RateLimitConfig adminConfig = new RateLimitConfig(50L, Duration.ofHours(1));
+```
+
+## 🔄 Request Flow Example
+
+### Scenario: 10 requests per minute limit
+
+```
+Time: 00:00:30 → Request #1  → Window: 00:00:00-00:01:00, Count: 1  → ALLOW
+Time: 00:00:35 → Request #2  → Window: 00:00:00-00:01:00, Count: 2  → ALLOW
+...
+Time: 00:00:55 → Request #10 → Window: 00:00:00-00:01:00, Count: 10 → ALLOW
+Time: 00:00:58 → Request #11 → Window: 00:00:00-00:01:00, Count: 11 → REJECT
+Time: 00:01:05 → Request #12 → Window: 00:01:00-00:02:00, Count: 1  → ALLOW
+```
+
+## ⚠️ Limitations & Trade-offs
+
+### Current Limitations
+1. **Boundary Problem**: Users can make burst requests at window boundaries
+2. **Memory Usage**: In-memory storage limits horizontal scaling
+3. **Precision**: Less precise than sliding window algorithms
+
+### Boundary Problem Example
+```
+Window 1: 100 requests at 00:00:59
+Window 2: 100 requests at 00:01:00
+Result: 200 requests in 2 seconds!
+```
+
+### Performance Characteristics
+- **Time Complexity**: O(1) for request processing
+- **Space Complexity**: O(n) where n = number of active users
+- **Memory Usage**: ~24 bytes per user-endpoint combination
+
+## 🔮 Future Enhancements
+
+### Immediate Improvements
+1. **Sliding Window**: More precise rate limiting
+2. **Redis Integration**: Distributed storage support
+3. **Token Bucket**: Smoother rate limiting algorithm
+
+### Advanced Features
+1. **Rate Limit Headers**: Return remaining quota information
+2. **Differentiated Limits**: Premium vs standard user limits
+3. **Geographic Limits**: Region-based rate limiting
+4. **API Versioning**: Different limits per API version
+
+## 📊 Monitoring & Metrics
+
+### Key Metrics to Track
+- **Request Rate**: Requests per second/minute
+- **Rejection Rate**: Percentage of rejected requests
+- **Memory Usage**: Storage overhead per user
+- **Response Time**: Rate limiter processing latency
+
+### Health Checks
+- **Memory Usage**: Monitor ConcurrentHashMap size
+- **Thread Safety**: Verify no race conditions
+- **Configuration**: Validate rate limit settings
 
 
 
