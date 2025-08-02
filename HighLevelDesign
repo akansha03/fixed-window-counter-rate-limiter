@@ -1,0 +1,14 @@
+
+This is the high level design document for fixed window counter rate limiter algorithm
+
+- Idea is to assign a fixed counter within a timestamp
+    - For Example only 10 requests per minute can access the resource
+    - If the 11th request within a minute then u should be able to get a msg like too many requests
+
+- Coding part basic level: let's say that we store the timestamps in a data structure and sort them
+- the smallest one will be the start time and calculate the ST + 1 min as the end time
+- this solution will not work in large scenarios where APIs are always hitting and it's difficult to get the
+start and the end time
+
+
+
